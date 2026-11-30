@@ -1,0 +1,138 @@
+#include "ec_bus.h"
+
+#include "esp_intr_alloc.h"
+#include "esp_timer.h"
+#include "soc/gpio_struct.h"
+
+namespace ec {
+
+esp_err_t Bus::begin() {
+  edges_ = xQueueCreateStatic(queueLength, sizeof(Edge), queueStorage_, &queueControl_);
+
+  rmt_config_t tx = RMT_DEFAULT_CONFIG_TX(txPin, txChannel);
+  tx.clk_div = 80;  // 80 MHz APB clock to one microsecond per RMT tick.
+  esp_err_t result = rmt_config(&tx);
+  if (result == ESP_OK) {
+    result = rmt_driver_install(txChannel, 0, ESP_INTR_FLAG_IRAM);
+  }
+  if (result != ESP_OK) {
+    return result;
+  }
+
+  gpio_config_t rx = {};
+  rx.pin_bit_mask = uint64_t(1) << rxPin;
+  rx.mode = GPIO_MODE_INPUT;
+  rx.intr_type = GPIO_INTR_ANYEDGE;
+  result = gpio_config(&rx);
+  if (result == ESP_OK) {
+    result = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+  }
+  if (result != ESP_OK) {
+    return result;
+  }
+  decoder_.reset({esp_timer_get_time(), gpio_get_level(rxPin) != 0});
+  return gpio_isr_handler_add(rxPin, captureEdge, this);
+}
+
+void IRAM_ATTR Bus::captureEdge(void *context) {
+  auto &bus = *static_cast<Bus *>(context);
+  // GPIO22 lives in the low register. Keep the whole capture path in IRAM.
+  const Edge edge = {esp_timer_get_time(), bool(GPIO.in & (uint32_t(1) << rxPin))};
+  BaseType_t taskWoken = pdFALSE;
+  if (xQueueSendFromISR(bus.edges_, &edge, &taskWoken) != pdTRUE) {
+    portENTER_CRITICAL_ISR(&bus.overflowLock_);
+    bus.overflow_ = true;
+    portEXIT_CRITICAL_ISR(&bus.overflowLock_);
+  }
+  if (taskWoken) {
+    portYIELD_FROM_ISR();
+  }
+}
+
+bool Bus::recoverOverflow() {
+  portENTER_CRITICAL(&overflowLock_);
+  const bool lost = overflow_;
+  overflow_ = false;
+  portEXIT_CRITICAL(&overflowLock_);
+  if (lost) {
+    xQueueReset(edges_);
+    decoder_.reset({esp_timer_get_time(), gpio_get_level(rxPin) != 0});
+  }
+  return lost;
+}
+
+bool Bus::waitForEvent(int64_t deadline, ReceivedFrame &frame) {
+  if (decoder_.deadline() < deadline) {
+    deadline = decoder_.deadline();
+  }
+  const int64_t remaining = deadline - esp_timer_get_time();
+  TickType_t timeout = portMAX_DELAY;
+  if (deadline != noDeadline) {
+    timeout = remaining > 0 ? (remaining + portTICK_PERIOD_MS * 1000 - 1) /
+                                   (portTICK_PERIOD_MS * 1000) : 0;
+  }
+
+  Edge edge;
+  bool receivedEdge = xQueueReceive(edges_, &edge, timeout) == pdTRUE;
+  const int64_t now = esp_timer_get_time();
+  if (!receivedEdge) {
+    // An edge may have woken the task just as the deadline expired.
+    receivedEdge = xQueueReceive(edges_, &edge, 0) == pdTRUE;
+  }
+  if (recoverOverflow()) {
+    return false;
+  }
+  const bool complete = receivedEdge ? decoder_.accept(edge, frame)
+                                     : decoder_.finishIfIdle(now, frame);
+  // RX stays armed during TX. Ignore frames that began during our own
+  // waveform, including its echo through the single-wire transceiver.
+  return complete && (lastTxStartedAt_ == 0 || frame.startedAt < lastTxStartedAt_ ||
+                      frame.startedAt >= lastTxCompletedAt_);
+}
+
+int64_t Bus::transmitAt() const {
+  if (transmitterFault_ || decoder_.lineHigh() || gpio_get_level(rxPin)) {
+    return noDeadline;
+  }
+  const int64_t lastActivity = decoder_.lastEdgeAt() > lastTxCompletedAt_
+                                   ? decoder_.lastEdgeAt() : lastTxCompletedAt_;
+  return lastActivity + quietUs;
+}
+
+Bus::SendResult Bus::send(const Packet &packet) {
+  if (transmitterFault_) {
+    return SendResult::Failed;
+  }
+  rmt_item32_t waveform[maxFrameBits] = {};
+  const uint8_t count = packet.bitCount + 2;
+  for (uint8_t i = 0; i < count; ++i) {
+    const uint16_t pulse = packet.wireBit(i) ? onePulseUs : zeroPulseUs;
+    waveform[i].level0 = 1;
+    waveform[i].duration0 = pulse;
+    waveform[i].level1 = 0;
+    waveform[i].duration1 = bitPeriodUs - pulse;
+  }
+
+  const int64_t now = esp_timer_get_time();
+  if (uxQueueMessagesWaiting(edges_) || now < transmitAt()) {
+    return SendResult::Deferred;
+  }
+
+  lastTxStartedAt_ = now;
+  // The entire waveform fits in one RMT block. Its completion interrupt
+  // releases the task, while the GPIO ISR continues to queue edges.
+  if (rmt_write_items(txChannel, waveform, count, false) != ESP_OK ||
+      rmt_wait_tx_done(txChannel, pdMS_TO_TICKS(50)) != ESP_OK) {
+    rmt_tx_stop(txChannel);
+    gpio_reset_pin(txPin);
+    gpio_set_level(txPin, 0);
+    gpio_set_direction(txPin, GPIO_MODE_OUTPUT);
+    transmitterFault_ = true;
+    lastTxCompletedAt_ = esp_timer_get_time();
+    return SendResult::Failed;
+  }
+  lastTxCompletedAt_ = esp_timer_get_time();
+  return SendResult::Sent;
+}
+
+}  // namespace ec

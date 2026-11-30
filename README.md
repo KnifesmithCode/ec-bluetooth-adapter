@@ -1,15 +1,33 @@
 # GM Entertainment & Comfort Bluetooth Adapter
-Based largely on findings and code from https://stuartschmitt.com/e_and_c_bus/
 
-I am planning a major re-write, but for now this works as a Bluetooth interface for any car with a GM E&C bus - see the findings from the above website for more information. I have personally tested (and implemented) the solution in my 2003 Buick Regal.
+The adapter emulates a CD changer on the GM Entertainment & Comfort bus and plays Bluetooth A2DP audio through an I²S DAC. The original implementation was tested in a 2003 Buick Regal. [Stuart Schmitt’s E&C bus specification](https://stuartschmitt.com/e_and_c_bus/bus_description.html) and [message reference](https://stuartschmitt.com/e_and_c_bus/messages.html)
 
-The "Fusion 360" folder contains the CAD files which I am using.
+The firmware is in `ECcomm_adapter`. The `Fusion 360` folder contains the enclosure CAD.
 
-The EComm_adapter contains the ESP32 project and code for both the communication and Bluetooth adapter.
+## Build
 
-### TODO:
-- Improve communication reliability
-  - Experiment with interrupts instead of polling (interrupts would be potentially much more reliable)
+Build for a Classic Bluetooth ESP32 with `pio run -e esp32dev`. The PlatformIO environment pins Espressif32 7.0.1 with Arduino-ESP32 2.0.17. For Arduino IDE, use the same Arduino-ESP32 core and open `ECcomm_adapter/ECcomm_adapter.ino`.
+
+E&C RX and TX use GPIO22 and GPIO23 through the inverting E&C transceiver. I²S uses GPIO27 for bit clock, GPIO12 for word select and GPIO14 for audio data. Define `EC_BUS_TRACE` to enable packet logging at 115200 baud.
+
+## Bus timing and parked power
+
+GPIO interrupts timestamp both receive edges. The decoder checks start-pulse width, bit timing, frame length and parity before dispatching a command. The RMT peripheral generates transmit pulses after a 15 ms idle interval. Response sequences and playback updates use deadlines, so the receiver can process new commands between transmissions. [E&C framing and carrier sense](https://stuartschmitt.com/e_and_c_bus/bus_description.html)
+
+After a valid accessory-off report, the firmware disconnects Bluetooth, disables Bluetooth scanning and uses an 80 MHz CPU clock with the GPIO receiver armed. A valid accessory-on or changer-select frame restores Bluetooth and the active CPU clock. Without a power report, Bluetooth has a 30-second startup window for pairing and then parks until the bus requests it.
+
+GPIO22 can wake this ESP32 from light sleep. The CPU and digital capture stop during light sleep, so the first E&C edge can be lost while the chip resumes. Deep sleep also reboots the ESP32, and waking directly from the bus would require an RTC-capable input. This firmware keeps capture running during parked standby to preserve the first frame. [ESP32 GPIO reference](https://docs.espressif.com/projects/esp-idf/en/v4.4/esp32/api-reference/peripherals/gpio.html) and [ESP32 sleep modes](https://docs.espressif.com/projects/esp-idf/en/v4.4/esp32/api-reference/system/sleep_modes.html)
+
+The ESP32 datasheet lists about 0.8 mA in light sleep and 10 µA in deep sleep with the RTC timer and memory retained. Keep the higher draw of a running CPU in mind when sizing for extended parking. The draw at the 12 V input depends on the regulator, DAC, E&C transceiver and other board loads. A continuous 1 mA at the battery uses 0.72 Ah in 30 days. At 10 mA, it uses 7.2 Ah. Measure the complete adapter after it parks and compare the added draw with the vehicle’s parked-current budget. [ESP32 datasheet, current by power mode](https://documentation.espressif.com/esp32_datasheet_en.html)
+
+## Verification
+
+Run the host framing regression with a C++11-capable compiler, for example `c++ -std=c++11 tests/packet_test.cpp -o packet_test && ./packet_test`.
+
+On the bench, send a single valid request after a long parked interval and verify its reply on the first attempt. Repeat with the first frame starting during the accessory-off transition, with a connected phone and while streaming. Capture RX and TX to check framing and timing, and measure the adapter’s parked current at the battery input.
+
+## TODO
+
 - Implement steering-wheel (and head unit) button control
 - Fix timing so that the head unit displays the correct time for a song (may be impossible due to changing song lengths)
 - Allow fast-forwarding from the head unit (again, may be impossible due to changing song lengths)
