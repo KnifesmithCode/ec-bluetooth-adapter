@@ -12,6 +12,18 @@ The sketch bundles ESP32-A2DP **1.8.12** (upstream commit `7da8b6e`) and uses th
 
 E&C RX and TX use GPIO22 and GPIO23 through the inverting E&C transceiver. I²S uses GPIO27 for bit clock, GPIO12 for word select and GPIO14 for audio data. Define `EC_BUS_TRACE` to enable packet logging at 115200 baud.
 
+## Operating modes
+
+Open the USB serial monitor at 115200 baud with line endings enabled. The firmware prints the active mode at boot. Send one command per line.
+
+| Command | Effect |
+| --- | --- |
+| `mode` | Show the active mode. |
+| `observe` | Log valid E&C frames with a boot-relative timestamp, priority, address, three payload bytes and datagram bit count. Unused payload bits are zero. The TX pin stays an input with a pull-down. Bluetooth and I²S stay off. |
+| `emulate` | Enable the CD changer emulator and the `Buick Regal` Bluetooth sink. This is the factory default. |
+
+Mode changes are saved in flash and take effect after an automatic restart. A fresh adapter boots in emulation mode, so set `observe` over USB and confirm the boot message before connecting it to a bus you want to monitor passively.
+
 ## Bus timing and parked power
 
 GPIO interrupts timestamp both receive edges. The decoder checks start-pulse width, bit timing, frame length and parity before dispatching a command. The RMT peripheral generates transmit pulses after a 15 ms idle interval. Response sequences and playback updates use deadlines, so the receiver can process new commands between transmissions. [E&C framing and carrier sense](https://stuartschmitt.com/e_and_c_bus/bus_description.html)
@@ -29,6 +41,8 @@ Run the host framing regression with a C++11-capable compiler, for example `c++ 
 On the bench, send a single valid request after a long parked interval and verify its reply on the first attempt. Repeat with the first frame starting during the accessory-off transition, with a connected phone and while streaming. Capture RX and TX to check framing and timing, and measure the adapter’s parked current at the battery input.
 
 After an A2DP update, check Bluetooth playback, pause and resume, then confirm the phone reconnects after an accessory-off/on cycle.
+
+To check observe-only mode, send a changer status request on the bench. Confirm that it appears in the serial monitor and that GPIO23 stays low throughout. Send `emulate` and repeat the request to verify the changer replies.
 
 ## TODO
 

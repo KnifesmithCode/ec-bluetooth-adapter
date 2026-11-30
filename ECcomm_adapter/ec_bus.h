@@ -15,7 +15,8 @@ public:
   static constexpr gpio_num_t rxPin = GPIO_NUM_22;
   static constexpr gpio_num_t txPin = GPIO_NUM_23;
 
-  esp_err_t begin();
+  esp_err_t begin(bool enableTx);
+  void wake();
   bool waitForEvent(int64_t deadline, ReceivedFrame &frame);
   int64_t transmitAt() const;
   SendResult send(const Packet &packet);
@@ -34,7 +35,7 @@ private:
   FrameDecoder decoder_;
   portMUX_TYPE overflowLock_ = portMUX_INITIALIZER_UNLOCKED;
   bool overflow_ = false;
-  bool transmitterFault_ = false;
+  bool transmitterEnabled_ = false;
   int64_t lastTxStartedAt_ = 0;
   int64_t lastTxCompletedAt_ = 0;
 };

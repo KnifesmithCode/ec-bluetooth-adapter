@@ -2,8 +2,10 @@
    E&C interface (copyright 2016). Distributed under GPLv3 or later. See COPYING. */
 
 #include <Arduino.h>
+#include <atomic>
 #include "changer.h"
 #include "esp_timer.h"
+#include "operating_mode.h"
 #include "src/ESP32-A2DP/BluetoothA2DPSink.h"
 
 namespace {
@@ -61,6 +63,8 @@ ec::Bus bus;
 ec::Changer changer(bus);
 BluetoothA2DPOutputLegacy audioOutput;
 AdapterSink sink;
+ec::OperatingMode operatingMode;
+std::atomic<bool> restarting{false};
 bool busReady = false;
 bool audioTarget = true;
 uint32_t activeCpuMhz = 0;
@@ -69,6 +73,24 @@ int64_t audioRetryAt = ec::noDeadline;
 uint8_t audioAttempts = 0;
 constexpr int64_t startupGraceUs = 30000000;
 constexpr int64_t audioRetryUs = 25000;
+
+void requestModeRestart() {
+  // Restart from the bus task after its current transmission completes.
+  restarting.store(true);
+  bus.wake();
+}
+
+void observeBus() {
+  ec::ReceivedFrame frame;
+  if (bus.waitForEvent(ec::noDeadline, frame)) {
+    const ec::Packet &packet = frame.packet;
+    Serial.printf("%lld us %u-%u-%u-%u-%u (%u bits)\n",
+                  static_cast<long long>(frame.startedAt), unsigned(packet.priority()),
+                  unsigned(packet.address()), unsigned(packet.payload(0)),
+                  unsigned(packet.payload(1)), unsigned(packet.payload(2)),
+                  unsigned(packet.bitCount));
+  }
+}
 
 void AdapterSink::applyStandby(uint16_t standby, void *) {
   sink.standby_ = standby;
@@ -90,17 +112,21 @@ void AdapterSink::applyStandby(uint16_t standby, void *) {
 
 void setup() {
   Serial.begin(115200);
-  activeCpuMhz = getCpuFrequencyMhz();
-  gpio_set_level(ec::Bus::txPin, 0);
-  gpio_set_direction(ec::Bus::txPin, GPIO_MODE_OUTPUT);
+  operatingMode = ec::loadOperatingMode();
+  const bool emulate = operatingMode == ec::OperatingMode::Emulate;
 
   // Start capturing before initializing Bluetooth.
-  const esp_err_t result = bus.begin();
+  const esp_err_t result = bus.begin(emulate);
   busReady = result == ESP_OK;
   if (!busReady) {
     Serial.printf("E&C initialization failed (%s)\n", esp_err_to_name(result));
   }
+  ec::startModeConsole(operatingMode, requestModeRestart);
+  if (!emulate) {
+    return;
+  }
 
+  activeCpuMhz = getCpuFrequencyMhz();
   i2s_pin_config_t pins = {};
   pins.mck_io_num = I2S_PIN_NO_CHANGE;
   pins.bck_io_num = 27;
@@ -119,6 +145,16 @@ void setup() {
 }
 
 void loop() {
+  if (restarting.load()) {
+    Serial.flush();
+    ESP.restart();
+    return;
+  }
+  if (operatingMode == ec::OperatingMode::Observe) {
+    observeBus();
+    return;
+  }
+
   const int64_t now = esp_timer_get_time();
   const bool startupGrace = now < startupGraceEnds;
   const bool wantAudio = changer.audioWanted(startupGrace);
@@ -147,12 +183,8 @@ void loop() {
   }
   if (busReady) {
     changer.runOnce(deadline);
-  } else if (deadline == ec::noDeadline) {
-    vTaskSuspend(nullptr);
   } else {
-    const int64_t waitUs = deadline - esp_timer_get_time();
-    if (waitUs > 0) {
-      vTaskDelay(pdMS_TO_TICKS((waitUs + 999) / 1000));
-    }
+    ec::ReceivedFrame ignored;
+    bus.waitForEvent(deadline, ignored);
   }
 }

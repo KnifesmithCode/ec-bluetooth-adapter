@@ -5,18 +5,37 @@
 #include "soc/gpio_struct.h"
 
 namespace ec {
+namespace {
 
-esp_err_t Bus::begin() {
+constexpr int64_t wakeEvent = -1;  // A task wakeup has no GPIO timestamp.
+
+}  // namespace
+
+esp_err_t Bus::begin(bool enableTx) {
   edges_ = xQueueCreateStatic(queueLength, sizeof(Edge), queueStorage_, &queueControl_);
 
-  rmt_config_t tx = RMT_DEFAULT_CONFIG_TX(txPin, txChannel);
-  tx.clk_div = 80;  // 80 MHz APB clock to one microsecond per RMT tick.
-  esp_err_t result = rmt_config(&tx);
-  if (result == ESP_OK) {
-    result = rmt_driver_install(txChannel, 0, ESP_INTR_FLAG_IRAM);
-  }
+  // The transceiver's transmit input is active high. Keep it inactive while
+  // starting the bus and leave the pin in this state for observe-only mode.
+  gpio_config_t idleTx = {};
+  idleTx.pin_bit_mask = uint64_t(1) << txPin;
+  idleTx.mode = GPIO_MODE_INPUT;
+  idleTx.pull_down_en = GPIO_PULLDOWN_ENABLE;
+  esp_err_t result = gpio_config(&idleTx);
   if (result != ESP_OK) {
     return result;
+  }
+  if (enableTx) {
+    gpio_set_level(txPin, 0);
+    rmt_config_t tx = RMT_DEFAULT_CONFIG_TX(txPin, txChannel);
+    tx.clk_div = 80;  // 80 MHz APB clock to one microsecond per RMT tick.
+    result = rmt_config(&tx);
+    if (result == ESP_OK) {
+      result = rmt_driver_install(txChannel, 0, ESP_INTR_FLAG_IRAM);
+    }
+    if (result != ESP_OK) {
+      return result;
+    }
+    transmitterEnabled_ = true;
   }
 
   gpio_config_t rx = {};
@@ -61,6 +80,12 @@ bool Bus::recoverOverflow() {
   return lost;
 }
 
+void Bus::wake() {
+  const Edge wake = {wakeEvent, false};
+  // If the queue is full, the consumer is already awake.
+  xQueueSendToFront(edges_, &wake, 0);
+}
+
 bool Bus::waitForEvent(int64_t deadline, ReceivedFrame &frame) {
   if (decoder_.deadline() < deadline) {
     deadline = decoder_.deadline();
@@ -82,6 +107,9 @@ bool Bus::waitForEvent(int64_t deadline, ReceivedFrame &frame) {
   if (recoverOverflow()) {
     return false;
   }
+  if (receivedEdge && edge.at == wakeEvent) {
+    return false;
+  }
   const bool complete = receivedEdge ? decoder_.accept(edge, frame)
                                      : decoder_.finishIfIdle(now, frame);
   // RX stays armed during TX. Ignore frames that began during our own
@@ -91,7 +119,7 @@ bool Bus::waitForEvent(int64_t deadline, ReceivedFrame &frame) {
 }
 
 int64_t Bus::transmitAt() const {
-  if (transmitterFault_ || decoder_.lineHigh() || gpio_get_level(rxPin)) {
+  if (!transmitterEnabled_ || decoder_.lineHigh() || gpio_get_level(rxPin)) {
     return noDeadline;
   }
   const int64_t lastActivity = decoder_.lastEdgeAt() > lastTxCompletedAt_
@@ -100,7 +128,7 @@ int64_t Bus::transmitAt() const {
 }
 
 Bus::SendResult Bus::send(const Packet &packet) {
-  if (transmitterFault_) {
+  if (!transmitterEnabled_) {
     return SendResult::Failed;
   }
   rmt_item32_t waveform[maxFrameBits] = {};
@@ -127,7 +155,7 @@ Bus::SendResult Bus::send(const Packet &packet) {
     gpio_reset_pin(txPin);
     gpio_set_level(txPin, 0);
     gpio_set_direction(txPin, GPIO_MODE_OUTPUT);
-    transmitterFault_ = true;
+    transmitterEnabled_ = false;
     lastTxCompletedAt_ = esp_timer_get_time();
     return SendResult::Failed;
   }
