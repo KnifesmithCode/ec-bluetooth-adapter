@@ -17,6 +17,8 @@ public:
   };
 
   struct Page {
+    uint64_t oldest;
+    uint64_t latest;
     uint64_t first;
     uint64_t lost;
     size_t count;
@@ -32,6 +34,8 @@ public:
   // A zero cursor requests all available history. Frame numbers start at one.
   void readAfter(uint64_t after, Page &page) const {
     const uint64_t oldest = next_ > capacity ? next_ - capacity : 1;
+    page.oldest = next_ == 1 ? 0 : oldest;
+    page.latest = next_ - 1;
     const uint64_t requested = after && after < next_ ? after + 1 : oldest;
     page.first = requested < oldest ? oldest : requested;
     page.lost = page.first - requested;

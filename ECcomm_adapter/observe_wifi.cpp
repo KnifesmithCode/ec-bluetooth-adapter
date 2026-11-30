@@ -158,11 +158,13 @@ esp_err_t serveFrames(httpd_req_t *request) {
   history.readAfter(after, page);
   portEXIT_CRITICAL(&historyLock);
 
-  char body[160 + FrameHistory::batchSize * 64];
+  char body[224 + FrameHistory::batchSize * 64];
   int used = snprintf(body, sizeof(body),
-                      "{\"session\":\"%08" PRIx32 "\",\"first\":%" PRIu64
+                      "{\"session\":\"%08" PRIx32 "\",\"oldest\":%" PRIu64
+                      ",\"latest\":%" PRIu64 ",\"first\":%" PRIu64
                       ",\"lost\":%" PRIu64 ",\"more\":%s,\"frames\":[",
-                      sessionId, page.first, page.lost, page.more ? "true" : "false");
+                      sessionId, page.oldest, page.latest, page.first, page.lost,
+                      page.more ? "true" : "false");
   if (used < 0 || static_cast<size_t>(used) > sizeof(body) - 2) {
     return httpd_resp_send_err(request, HTTPD_500_INTERNAL_SERVER_ERROR, "Log response too large");
   }

@@ -30,7 +30,11 @@ The default firmware leaves out the hotspot and web viewer. To upload a build wi
 
 1. Open the USB serial monitor at 115200 baud and select `observe`. The hotspot starts automatically on every boot into that mode.
 2. Join the `EC-Observe-xxxxxx` network using the password printed in the serial monitor. The adapter generates its own password and saves it in flash.
-3. Open the address printed in the serial monitor, usually `http://192.168.4.1/`. The page runs offline and shows live frames and up to 256 recent frames from the current boot. If a connected viewer falls behind and frames expire, the page displays the number it missed.
+3. Open the address printed in the serial monitor, usually `http://192.168.4.1/`.
+
+**ESP32 buffer** shows the device’s current 256-frame rolling window, its sequence range and how many of those frames the page has fetched. If the connection drops, the page labels the range as last confirmed.
+
+**Browser history** keeps up to 8,192 received frames in the open tab, including across ESP32 restarts. It labels frames still in the device window and frames held only in the browser, and marks missing sequence ranges and reboot boundaries. Use **Older**, **Newer** and **Latest** to browse. Reloading or closing the tab clears its history. Gaps count numbered frames that expired before the tab fetched them.
 
 The web viewer provides read-only access to the logs. The hotspot stays on while the adapter is in `observe` mode, including while the car is parked. Use `emulate` over serial to return to the CD changer and Bluetooth sink.
 
@@ -56,7 +60,7 @@ After an A2DP update, check Bluetooth playback, pause and resume, then confirm t
 
 To check observe-only mode, send a changer status request on the bench. Confirm that it appears in the serial monitor and that GPIO23 stays low throughout. Send `emulate` and repeat the request to verify the changer replies.
 
-With the wireless build in `observe`, compare the same bench frames in the web and serial logs. Reboot into `observe` and verify the page resumes with the new capture. Check the 12 V current with the hotspot idle and while viewing frames.
+With the wireless build in `observe`, compare the same bench frames in the web and serial logs. Disconnect the browser long enough for more than 256 frames to arrive, reconnect, and check the gap in **Browser history**. Reboot into `observe` and check that **ESP32 buffer** switches to the new capture while the open tab keeps the previous boot’s frames. Check the 12 V current with the hotspot idle and while viewing frames.
 
 ## TODO
 
