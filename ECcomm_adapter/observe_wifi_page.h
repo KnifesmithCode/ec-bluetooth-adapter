@@ -33,12 +33,12 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     #status { color: var(--muted); font-size: .875rem; }
     #status[data-online="true"] { color: var(--live); }
     .sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; margin: 1rem 0; }
-    button {
+    button, select {
       font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line);
       border-radius: .5rem; cursor: pointer;
     }
     button:disabled { opacity: .5; cursor: default; }
-    button:focus-visible, .log:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button:focus-visible, select:focus-visible, .log:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .source { padding: .8rem; text-align: left; }
     .source[aria-pressed="true"] { border-color: var(--accent); background: var(--selected); }
     .source strong, .source span { display: block; }
@@ -47,6 +47,9 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     .notice { padding: .65rem .8rem; margin: 0 0 .85rem; border-radius: .4rem; background: var(--warning-bg); color: var(--warning); font-size: .9rem; }
     .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin-bottom: .55rem; }
     #view-details { color: var(--muted); font-size: .85rem; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+    .format-picker { display: flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .82rem; }
+    .format-picker select { padding: .3rem .45rem; }
     .pager { display: flex; gap: .35rem; }
     .pager button { padding: .36rem .62rem; font-size: .82rem; }
     .log { max-height: 64vh; overflow: auto; border: 1px solid var(--line); border-radius: .55rem; background: var(--surface); }
@@ -55,6 +58,10 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-size: .8rem; border-bottom: 1px solid var(--line); }
     td { font: .86rem ui-monospace, monospace; font-variant-numeric: tabular-nums; }
     tbody tr:nth-child(even) { background: var(--stripe); }
+    .log[data-format="fields"] .representation, .log:not([data-format="fields"]) .field { display: none; }
+    .representation { text-align: left; }
+    .log[data-format="decoded"] td.representation { font: .86rem system-ui, sans-serif; }
+    .raw-message { display: block; color: var(--muted); font: .8rem ui-monospace, monospace; margin-top: .15rem; }
     .log[data-view="device"] .location { display: none; }
     .location { color: var(--muted); text-align: left; }
     .location.retained { color: var(--live); }
@@ -82,19 +89,32 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     <p id="gap-summary" class="notice" hidden></p>
     <div class="toolbar">
       <p id="view-details"></p>
-      <div class="pager" aria-label="Frame pages">
-        <button id="older" type="button" disabled>Older</button>
-        <button id="newer" type="button" disabled>Newer</button>
-        <button id="latest" type="button" disabled>Latest</button>
+      <div class="controls">
+        <label class="format-picker">Message format
+          <select id="message-format">
+            <option value="fields">Decimal fields</option>
+            <option value="stuart">Stuart notation</option>
+            <option value="hex">Datagram hex</option>
+            <option value="wire">Wire bits (LSB first)</option>
+            <option value="decoded">Decoded meaning</option>
+          </select>
+        </label>
+        <div class="pager" aria-label="Frame pages">
+          <button id="older" type="button" disabled>Older</button>
+          <button id="newer" type="button" disabled>Newer</button>
+          <button id="latest" type="button" disabled>Latest</button>
+        </div>
       </div>
     </div>
-    <div class="log" id="log" data-view="device" tabindex="0" role="region" aria-label="ESP32 buffer frames">
+    <div class="log" id="log" data-view="device" data-format="fields" tabindex="0" role="region" aria-label="ESP32 buffer frames">
       <table>
         <thead>
           <tr>
             <th scope="col">Frame</th><th scope="col">Boot</th><th scope="col">Since boot (s)</th>
-            <th scope="col">Priority</th><th scope="col">Address</th>
-            <th scope="col">Byte 1</th><th scope="col">Byte 2</th><th scope="col">Byte 3</th>
+            <th scope="col" class="field">Priority</th><th scope="col" class="field">Address</th>
+            <th scope="col" class="field">Byte 1</th><th scope="col" class="field">Byte 2</th>
+            <th scope="col" class="field">Byte 3</th>
+            <th id="message-heading" scope="col" class="representation">Message</th>
             <th scope="col">Bits</th><th scope="col" class="location">Held in</th>
           </tr>
         </thead>
@@ -109,6 +129,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     const element = id => document.getElementById(id);
     const log = element('log');
     const frameRows = element('frames');
+    const messageFormat = element('message-format');
     const statusLine = element('status');
     const gapSummary = element('gap-summary');
     const historyFrames = [];
@@ -122,6 +143,99 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     let missed = 0;
     let online = false;
     let visible = { records: [], begin: 0, end: 0 };
+
+    // Match Stuart Schmitt's text logger, which omits trailing zero bytes.
+    function stuartNotation({ priority, address, payload }) {
+      const count = payload[2] ? 3 : payload[1] ? 2 : 1;
+      return [priority, address, ...payload.slice(0, count)].join('-');
+    }
+
+    function datagramHex({ priority, address, payload, bits }) {
+      const bytes = [(address << 2) | priority, ...payload];
+      return bytes.slice(0, Math.ceil(bits / 8))
+        .map(byte => byte.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+    }
+
+    function wireBits({ priority, address, payload, bits }) {
+      const lsb = (value, count) => Array.from({ length: count }, (_, bit) => (value >> bit) & 1).join('');
+      const priorityBits = lsb(priority, 2);
+      const addressBits = lsb(address, 6);
+      const dataCount = bits - 8;
+      const dataBits = payload.slice(0, Math.ceil(dataCount / 8))
+        .map((byte, index) => lsb(byte, Math.min(8, dataCount - index * 8))).join(' ');
+      const parity = ((priorityBits + addressBits + dataBits).split('1').length - 1) % 2;
+      return ['1', priorityBits, addressBits, dataBits || '—', parity].join(' | ');
+    }
+
+    // Selected messages documented by Schmitt. The compact raw packet is always shown.
+    function decodedMeaning({ priority, address, payload }) {
+      const [command, argument, extra] = payload;
+      if (priority === 1 && address === 40 && command === 63 && argument <= 7 && extra === 0) {
+        return ['Radio power', argument & 4 ? 'ACC on' : 'ACC off',
+          argument & 1 ? 'Audio on' : 'Audio off', argument & 2 ? 'OnStar active' : 'OnStar idle'].join(' · ');
+      }
+      if (priority === 3 && address === 44 && argument === 0 && extra === 0) {
+        if (command === 99) return 'Radio selected CD changer';
+        if (command === 3) return 'Radio cleared auxiliary source';
+        if (command === 127) return 'Single radio power report requested';
+      }
+      if (priority === 3 && address === 30 && extra === 0) {
+        if (command === 153 && argument === 0) return 'CD changer presence check';
+        if (command === 153 && argument === 63) return 'CD metadata upload requested';
+        if (command === 9 && argument === 0) return 'CD changer status requested';
+        if (command === 145 && argument === 0) return 'CD changer stop requested';
+        if (command === 49 || command === 177) {
+          const tens = argument >> 4;
+          const ones = argument & 15;
+          const track = tens <= 9 && ones <= 9 ? ' ' + (tens * 10 + ones) : '';
+          return 'CD track load requested' + track + (command === 177 ? ' · from 0:00' : '');
+        }
+      }
+      if (priority === 1 && address === 26 && extra === 0) {
+        if ((command & 127) === 9) return 'CD changer mechanism status';
+        if ((command & 127) === 1) {
+          const flags = ['CD read status'];
+          if (command & 128) flags.push('Laser on');
+          if (argument & 1) flags.push('Playing');
+          if (argument & 4) flags.push('Seek complete');
+          if (argument & 64) flags.push('Disc data current');
+          if (argument & 128) flags.push('Battery was disconnected');
+          return flags.join(' · ');
+        }
+      }
+      return 'Unmapped message';
+    }
+
+    const formats = {
+      stuart: { heading: 'Priority–address–data (decimal)', text: stuartNotation },
+      hex: { heading: 'Datagram bytes (hex)', text: datagramHex },
+      wire: { heading: 'Start | priority | address | data | parity', text: wireBits },
+      decoded: { heading: 'Meaning and raw message', text: decodedMeaning },
+    };
+
+    function addMessageCells(row, fields) {
+      const [priority, address, first, second, third, bits] = fields;
+      const mode = messageFormat.value;
+      if (mode === 'fields') {
+        for (const value of [priority, address, first, second, third]) {
+          const cell = row.insertCell();
+          cell.className = 'field';
+          cell.textContent = value;
+        }
+      } else {
+        const message = { priority, address, payload: [first, second, third], bits };
+        const cell = row.insertCell();
+        cell.className = 'representation';
+        cell.textContent = formats[mode].text(message);
+        if (mode === 'decoded') {
+          const raw = document.createElement('span');
+          raw.className = 'raw-message';
+          raw.textContent = stuartNotation(message);
+          cell.appendChild(raw);
+        }
+      }
+      row.insertCell().textContent = bits;
+    }
 
     function frameRange(first, last) {
       return first === last ? '#' + number.format(first)
@@ -196,9 +310,10 @@ constexpr char observePage[] = R"HTML(<!doctype html>
         const row = document.createElement('tr');
         row.className = 'frame';
         for (const value of ['#' + number.format(frame.sequence), frame.session,
-                             (frame.time / 1000000).toFixed(6), ...frame.fields]) {
+                             (frame.time / 1000000).toFixed(6)]) {
           row.insertCell().textContent = value;
         }
+        addMessageCells(row, frame.fields);
         if (view === 'browser') {
           const onBuffer = frame.session === session && frame.sequence >= oldest && frame.sequence <= latest;
           const location = row.insertCell();
@@ -224,7 +339,8 @@ constexpr char observePage[] = R"HTML(<!doctype html>
       const row = document.createElement('tr');
       row.className = className;
       const cell = row.insertCell();
-      cell.colSpan = view === 'device' ? 9 : 10;
+      const messageColumns = messageFormat.value === 'fields' ? 5 : 1;
+      cell.colSpan = 4 + messageColumns + (view === 'browser' ? 1 : 0);
       cell.textContent = message;
       rows.appendChild(row);
     }
@@ -241,6 +357,12 @@ constexpr char observePage[] = R"HTML(<!doctype html>
 
     element('device').onclick = () => show('device');
     element('browser').onclick = () => show('browser');
+    messageFormat.onchange = () => {
+      const mode = messageFormat.value;
+      log.dataset.format = mode;
+      if (mode !== 'fields') element('message-heading').textContent = formats[mode].heading;
+      render();
+    };
     element('older').onclick = () => {
       anchors[view] = visible.records[visible.begin - 1].ordinal;
       show(view);

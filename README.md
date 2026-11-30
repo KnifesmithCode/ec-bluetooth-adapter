@@ -36,6 +36,8 @@ The default firmware leaves out the hotspot and web viewer. To upload a build wi
 
 **Browser history** keeps up to 8,192 received frames in the open tab, including across ESP32 restarts. It labels frames still in the device window and frames held only in the browser, and marks missing sequence ranges and reboot boundaries. Use **Older**, **Newer** and **Latest** to browse. Reloading or closing the tab clears its history. Gaps count numbered frames that expired before the tab fetched them.
 
+Use **Message format** in either view to switch between decimal fields, Stuart Schmitt’s compact decimal notation (such as `1-40-63-5`), datagram bytes in hex, least-significant-bit-first wire bits, and decoded meaning for selected messages. Hex zero-pads the last byte when the frame ends partway through it. **Bits** gives the exact datagram length. The wire view reconstructs the start and parity bits from the validated frame. The decoded view includes the raw compact message. The browser renders all of these formats from the same captured data. [E&C frame format](https://stuartschmitt.com/e_and_c_bus/bus_description.html) and [observed message meanings](https://stuartschmitt.com/e_and_c_bus/messages.html)
+
 The web viewer provides read-only access to the logs. The hotspot stays on while the adapter is in `observe` mode, including while the car is parked. Use `emulate` over serial to return to the CD changer and Bluetooth sink.
 
 ## Bus timing and parked power
