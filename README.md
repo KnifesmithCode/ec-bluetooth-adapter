@@ -8,6 +8,8 @@ The firmware is in `ECcomm_adapter`. The `Fusion 360` folder contains the enclos
 
 Build for a Classic Bluetooth ESP32 with `pio run -e esp32dev`. The PlatformIO environment pins Espressif32 7.0.1 with Arduino-ESP32 2.0.17. For Arduino IDE, use the same Arduino-ESP32 core and open `ECcomm_adapter/ECcomm_adapter.ino`.
 
+The sketch bundles ESP32-A2DP **1.8.12** (upstream commit `7da8b6e`) and uses the ESP-IDF SBC decoder and the library’s legacy I²S output. The release’s managed codec API requires ESP-IDF 5.5 or later and AudioTools. AAC sink negotiation also needs ESP-IDF 6.1 or later. [ESP32-A2DP release notes](https://github.com/pschatzmann/ESP32-A2DP/releases/tag/v1.8.12) and [codec requirements](https://github.com/pschatzmann/ESP32-A2DP/blob/v1.8.12/src/config.h)
+
 E&C RX and TX use GPIO22 and GPIO23 through the inverting E&C transceiver. I²S uses GPIO27 for bit clock, GPIO12 for word select and GPIO14 for audio data. Define `EC_BUS_TRACE` to enable packet logging at 115200 baud.
 
 ## Bus timing and parked power
@@ -25,6 +27,8 @@ The ESP32 datasheet lists about 0.8 mA in light sleep and 10 µA in deep sleep w
 Run the host framing regression with a C++11-capable compiler, for example `c++ -std=c++11 tests/packet_test.cpp -o packet_test && ./packet_test`.
 
 On the bench, send a single valid request after a long parked interval and verify its reply on the first attempt. Repeat with the first frame starting during the accessory-off transition, with a connected phone and while streaming. Capture RX and TX to check framing and timing, and measure the adapter’s parked current at the battery input.
+
+After an A2DP update, check Bluetooth playback, pause and resume, then confirm the phone reconnects after an accessory-off/on cycle.
 
 ## TODO
 

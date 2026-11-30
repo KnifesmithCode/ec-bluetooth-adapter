@@ -7,6 +7,8 @@
 #include "src/ESP32-A2DP/BluetoothA2DPSink.h"
 
 namespace {
+constexpr i2s_port_t audioPort = I2S_NUM_0;
+
 // Serialize standby changes with the sink's connection callbacks.
 class AdapterSink : public BluetoothA2DPSink {
 public:
@@ -19,6 +21,15 @@ private:
 
   void set_scan_mode_connectable(bool connectable) override {
     BluetoothA2DPSink::set_scan_mode_connectable(connectable && !standby_);
+  }
+
+  void handle_audio_state(uint16_t event, void *params) override {
+    BluetoothA2DPSink::handle_audio_state(event, params);
+    // On IDF 4.4, STOPPED is distinct from the suspend event handled upstream.
+    if (audio_state == ESP_A2D_AUDIO_STATE_STOPPED && is_i2s_active) {
+      set_i2s_active(false);
+      i2s_zero_dma_buffer(audioPort);
+    }
   }
 
   void handle_connection_state(uint16_t event, void *params) override {
@@ -48,6 +59,7 @@ private:
 
 ec::Bus bus;
 ec::Changer changer(bus);
+BluetoothA2DPOutputLegacy audioOutput;
 AdapterSink sink;
 bool busReady = false;
 bool audioTarget = true;
@@ -98,7 +110,10 @@ void setup() {
   sink.set_task_core(0);
   sink.set_auto_reconnect(true);
   sink.set_reconnect_delay(0);
-  sink.set_pin_config(pins);
+  audioOutput.set_i2s_port(audioPort);
+  audioOutput.set_pin_config(pins);
+  sink.set_output(audioOutput);
+  sink.set_output_active_by_state(true);
   sink.start("Buick Regal");
   startupGraceEnds = esp_timer_get_time() + startupGraceUs;
 }
