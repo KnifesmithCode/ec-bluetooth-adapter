@@ -24,6 +24,16 @@ Open the USB serial monitor at 115200 baud with line endings enabled. The firmwa
 
 Mode changes are saved in flash and take effect after an automatic restart. A fresh adapter boots in emulation mode, so set `observe` over USB and confirm the boot message before connecting it to a bus you want to monitor passively.
 
+## Wireless observe logs
+
+The default firmware leaves out the hotspot and web viewer. To upload a build with `EC_OBSERVE_WIFI=1`, run `pio run -e esp32-observe-wifi -t upload`. This target uses the Minimal SPIFFS layout to fit both Wi-Fi and Bluetooth on a 4 MB ESP32. The saved operating mode and hotspot password use the same NVS partition in both layouts.
+
+1. Open the USB serial monitor at 115200 baud and select `observe`. The hotspot starts automatically on every boot into that mode.
+2. Join the `EC-Observe-xxxxxx` network using the password printed in the serial monitor. The adapter generates its own password and saves it in flash.
+3. Open the address printed in the serial monitor, usually `http://192.168.4.1/`. The page runs offline and shows live frames and up to 256 recent frames from the current boot. If a connected viewer falls behind and frames expire, the page displays the number it missed.
+
+The web viewer provides read-only access to the logs. The hotspot stays on while the adapter is in `observe` mode, including while the car is parked. Use `emulate` over serial to return to the CD changer and Bluetooth sink.
+
 ## Bus timing and parked power
 
 GPIO interrupts timestamp both receive edges. The decoder checks start-pulse width, bit timing, frame length and parity before dispatching a command. The RMT peripheral generates transmit pulses after a 15 ms idle interval. Response sequences and playback updates use deadlines, so the receiver can process new commands between transmissions. [E&C framing and carrier sense](https://stuartschmitt.com/e_and_c_bus/bus_description.html)
@@ -38,11 +48,15 @@ The ESP32 datasheet lists about 0.8 mA in light sleep and 10 µA in deep sleep w
 
 Run the host framing regression with a C++11-capable compiler, for example `c++ -std=c++11 tests/packet_test.cpp -o packet_test && ./packet_test`.
 
+Check the wireless log history independently with `c++ -std=c++11 tests/observe_history_test.cpp -o observe_history_test && ./observe_history_test`.
+
 On the bench, send a single valid request after a long parked interval and verify its reply on the first attempt. Repeat with the first frame starting during the accessory-off transition, with a connected phone and while streaming. Capture RX and TX to check framing and timing, and measure the adapter’s parked current at the battery input.
 
 After an A2DP update, check Bluetooth playback, pause and resume, then confirm the phone reconnects after an accessory-off/on cycle.
 
 To check observe-only mode, send a changer status request on the bench. Confirm that it appears in the serial monitor and that GPIO23 stays low throughout. Send `emulate` and repeat the request to verify the changer replies.
+
+With the wireless build in `observe`, compare the same bench frames in the web and serial logs. Reboot into `observe` and verify the page resumes with the new capture. Check the 12 V current with the hotspot idle and while viewing frames.
 
 ## TODO
 

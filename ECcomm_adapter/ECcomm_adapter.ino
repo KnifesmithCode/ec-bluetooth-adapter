@@ -5,6 +5,7 @@
 #include <atomic>
 #include "changer.h"
 #include "esp_timer.h"
+#include "observe_wifi.h"
 #include "operating_mode.h"
 #include "src/ESP32-A2DP/BluetoothA2DPSink.h"
 
@@ -83,6 +84,9 @@ void requestModeRestart() {
 void observeBus() {
   ec::ReceivedFrame frame;
   if (bus.waitForEvent(ec::noDeadline, frame)) {
+#if EC_OBSERVE_WIFI
+    ec::observe_wifi::record(frame);
+#endif
     const ec::Packet &packet = frame.packet;
     Serial.printf("%lld us %u-%u-%u-%u-%u (%u bits)\n",
                   static_cast<long long>(frame.startedAt), unsigned(packet.priority()),
@@ -123,6 +127,9 @@ void setup() {
   }
   ec::startModeConsole(operatingMode, requestModeRestart);
   if (!emulate) {
+#if EC_OBSERVE_WIFI
+    ec::observe_wifi::start();
+#endif
     return;
   }
 
