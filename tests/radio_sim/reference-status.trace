@@ -1,0 +1,9 @@
+# Reference-derived example. This is not a capture from a physical radio.
+# Time is in microseconds, bits include start and parity and are in on-wire order.
+RX  20000 1100001011111110010101        # Published 1-40-63-5 accessory-on example
+RX 100000 111011110100100000            # 3-30-9 status request with zero padding
+TX 129000 145000 1100101101001000100000011100  # 1-26-137-192-1
+TX 172000 187000 11001011010000000000000100    # 1-26-1-64
+TX 213000 230000 101010110100011010            # 2-26-177
+TX 246000 263000 101010110100000100            # 2-26-65
+END 300000

@@ -55,6 +55,27 @@ The ESP32 datasheet lists about 0.8 mA in light sleep and 10 µA in deep sleep w
 
 ## Verification
 
+### Software radio bench
+
+The simulator compiles the firmware's `Bus` and `Changer` with a virtual GPIO, RMT transmitter, interrupt queue and clock. A simulated radio drives independently encoded pulses into the receive ISR and checks the returned waveform. The suite covers discovery and disc data, the first request after two hours of virtual parked time, radio and test-tone playback state, passive capture, TX echo suppression, malformed frames, a stuck line, queue overflow and a transmit error. The frame format and message meanings come from published observations. The reply sequences and timing windows are test expectations for this adapter. [E&C framing](https://stuartschmitt.com/e_and_c_bus/bus_description.html) and [message reference](https://stuartschmitt.com/e_and_c_bus/messages.html)
+
+Run from the repository root with a C++11 compiler. The commands below work in Linux or WSL.
+
+```sh
+mkdir -p .pio
+c++ -std=c++11 -Wall -Wextra -Werror -Itests/radio_sim/sdk -IECcomm_adapter \
+    tests/radio_sim/head_unit_test.cpp tests/radio_sim/virtual_esp32.cpp \
+    ECcomm_adapter/changer.cpp ECcomm_adapter/ec_bus.cpp -o .pio/head_unit_test
+./.pio/head_unit_test
+./.pio/head_unit_test --replay tests/radio_sim/reference-status.trace
+```
+
+To compare against an OEM capture you already have, use `--replay` with its radio traffic and expected changer replies in the example's format. All timestamps are microseconds relative to the start of the run. `RX <time> <bits>` injects a frame at its recorded start time. `TX <earliest> <latest> <bits>` requires the next reply to begin in that window. Each bit string includes the start and parity bits in on-wire order. `END <time>` sets how long to watch for extra replies. The checked-in sample is derived from the protocol reference. A trace of the target radio would provide a separate check of its actual timing and message sequence.
+
+The virtual bench checks firmware protocol behavior under modeled timing. Electrical behavior, ESP32 scheduling under Wi-Fi or Bluetooth load, audio output, and parked current require physical measurements.
+
+### Additional checks
+
 Run the host framing regression with a C++11-capable compiler, for example `c++ -std=c++11 tests/packet_test.cpp -o packet_test && ./packet_test`.
 
 Check the wireless log history independently with `c++ -std=c++11 tests/observe_history_test.cpp -o observe_history_test && ./observe_history_test`.
