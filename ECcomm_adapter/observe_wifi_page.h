@@ -45,6 +45,9 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     .source strong { font-size: 1rem; }
     .source span { margin-top: .3rem; font-size: .85rem; color: var(--muted); }
     .notice { padding: .65rem .8rem; margin: 0 0 .85rem; border-radius: .4rem; background: var(--warning-bg); color: var(--warning); font-size: .9rem; }
+    .playback:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 1rem 0; }
+    .playback button { padding: .35rem .75rem; }
+    #playback-status { color: var(--muted); font-size: .875rem; }
     .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin-bottom: .55rem; }
     #view-details { color: var(--muted); font-size: .85rem; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
@@ -76,6 +79,12 @@ constexpr char observePage[] = R"HTML(<!doctype html>
       <h1>E&amp;C bus log</h1>
       <p id="status" role="status">Connecting to ESP32…</p>
     </header>
+    <section id="playback" class="playback" aria-label="Test tone controls" hidden>
+      <strong>Test tone</strong>
+      <button id="play" type="button" disabled>Play</button>
+      <button id="pause" type="button" disabled>Pause</button>
+      <p id="playback-status" role="status"></p>
+    </section>
     <nav class="sources" aria-label="Log source">
       <button id="device" class="source" aria-pressed="true" aria-controls="log" type="button">
         <strong>ESP32 buffer</strong>
@@ -111,6 +120,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
         <thead>
           <tr>
             <th scope="col">Frame</th><th scope="col">Boot</th><th scope="col">Since boot (s)</th>
+            <th scope="col" title="RX received, TX sent by this adapter">Direction</th>
             <th scope="col" class="field">Priority</th><th scope="col" class="field">Address</th>
             <th scope="col" class="field">Byte 1</th><th scope="col" class="field">Byte 2</th>
             <th scope="col" class="field">Byte 3</th>
@@ -142,6 +152,9 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     let received = 0;
     let missed = 0;
     let online = false;
+    let playback = null;
+    let pendingPlayback = false;
+    let playbackError = '';
     let visible = { records: [], begin: 0, end: 0 };
 
     // Match Stuart Schmitt's text logger, which omits trailing zero bytes.
@@ -243,13 +256,14 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     }
 
     function recordPage(page) {
-      page.frames.forEach(([time, ...fields], index) => {
+      page.frames.forEach(([time, priority, address, first, second, third, bits, transmitted], index) => {
         const sequence = page.first + index;
         const gap = sequence > after + 1 ? [after + 1, sequence - 1] : null;
         const previous = historyFrames[historyFrames.length - 1];
         if (gap) missed += sequence - after - 1;
         historyFrames.push({
-          ordinal: ++received, session, sequence, time, fields, gap,
+          ordinal: ++received, session, sequence, time, transmitted, gap,
+          fields: [priority, address, first, second, third, bits],
           newBoot: previous && previous.session !== session,
         });
         after = sequence;
@@ -271,6 +285,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     }
 
     function render() {
+      renderPlayback();
       const onDevice = deviceFrames();
       const retained = latest === 0 ? 0 : latest - oldest + 1;
       const deviceStatus = session === null ? 'Waiting for the device buffer range'
@@ -310,7 +325,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
         const row = document.createElement('tr');
         row.className = 'frame';
         for (const value of ['#' + number.format(frame.sequence), frame.session,
-                             (frame.time / 1000000).toFixed(6)]) {
+                             (frame.time / 1000000).toFixed(6), frame.transmitted ? 'TX' : 'RX']) {
           row.insertCell().textContent = value;
         }
         addMessageCells(row, frame.fields);
@@ -340,7 +355,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
       row.className = className;
       const cell = row.insertCell();
       const messageColumns = messageFormat.value === 'fields' ? 5 : 1;
-      cell.colSpan = 4 + messageColumns + (view === 'browser' ? 1 : 0);
+      cell.colSpan = 5 + messageColumns + (view === 'browser' ? 1 : 0);
       cell.textContent = message;
       rows.appendChild(row);
     }
@@ -383,6 +398,42 @@ constexpr char observePage[] = R"HTML(<!doctype html>
       if (statusLine.textContent !== message) statusLine.textContent = message;
     }
 
+    function renderPlayback() {
+      element('playback').hidden = playback === null;
+      const playable = online && !pendingPlayback;
+      element('play').disabled = !playable || !['stopped', 'paused'].includes(playback);
+      element('pause').disabled = !playable || !['starting', 'playing'].includes(playback);
+      const labels = { stopped: 'Stopped', starting: 'Starting…', playing: 'Playing', paused: 'Paused',
+        unavailable: 'Audio unavailable', 'accessory-off': 'Accessory power off' };
+      const status = pendingPlayback ? 'Sending command…' : playbackError || labels[playback] || '';
+      const line = element('playback-status');
+      if (line.textContent !== status) line.textContent = status;
+    }
+
+    async function sendPlayback(command) {
+      const boot = session;
+      pendingPlayback = true;
+      playbackError = '';
+      renderPlayback();
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      try {
+        const response = await fetch('/api/playback', {
+          method: 'POST', headers: { 'X-EC-Boot': boot }, body: command, signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Playback command rejected');
+      } catch {
+        if (boot === session) playbackError = 'Could not confirm command. Check the connection and try again.';
+      } finally {
+        clearTimeout(timeout);
+        pendingPlayback = false;
+        renderPlayback();
+      }
+    }
+
+    element('play').onclick = () => sendPlayback('play');
+    element('pause').onclick = () => sendPlayback('pause');
+
     async function update() {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3000);
@@ -394,6 +445,9 @@ constexpr char observePage[] = R"HTML(<!doctype html>
         const page = await response.json();
         oldest = page.oldest;
         latest = page.latest;
+        const nextPlayback = page.playback ?? null;
+        if (nextPlayback !== playback || session !== page.session) playbackError = '';
+        playback = nextPlayback;
         if (session !== null && session !== page.session) {
           session = page.session;
           after = 0;

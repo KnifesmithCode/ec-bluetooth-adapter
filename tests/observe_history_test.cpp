@@ -14,7 +14,7 @@ int main() {
   const Packet packet = Packet::make(1, 40, 63, 5);
   const uint64_t count = FrameHistory::capacity + 40;
   for (uint64_t sequence = 1; sequence <= count; ++sequence) {
-    history.append({packet, static_cast<int64_t>(sequence * 2000), 0});
+    history.append(packet, static_cast<int64_t>(sequence * 2000), sequence % 2 == 0);
   }
   history.readAfter(0, page);
   assert(page.oldest == 41 && page.latest == count);
@@ -35,6 +35,7 @@ int main() {
       const uint64_t sequence = page.first + index;
       assert(page.entries[index].startedAt == static_cast<int64_t>(sequence * 2000));
       assert(page.entries[index].packet.bitCount == packet.bitCount);
+      assert(page.entries[index].transmitted == (sequence % 2 == 0));
     }
     cursor += page.count;
   } while (page.more);

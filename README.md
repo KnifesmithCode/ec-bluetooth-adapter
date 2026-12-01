@@ -21,14 +21,15 @@ Open the USB serial monitor at 115200 baud with line endings enabled. The firmwa
 | `mode` | Show the active mode. |
 | `observe` | Log valid E&C frames with a boot-relative timestamp, priority, address, three payload bytes and datagram bit count. Unused payload bits are zero. The TX pin stays an input with a pull-down. Bluetooth and I²S stay off. |
 | `emulate` | Enable the CD changer emulator and the `Buick Regal` Bluetooth sink. This is the factory default. |
+| `tone` | Enable the CD changer emulator, a 400 Hz test tone on the I²S DAC, and the Wi-Fi log viewer. Bluetooth stays off. Available in the Wi-Fi build. |
 
 Mode changes are saved in flash and take effect after an automatic restart. A fresh adapter boots in emulation mode, so set `observe` over USB and confirm the boot message before connecting it to a bus you want to monitor passively.
 
-## Wireless observe logs
+## Wireless logs and playback diagnostics
 
 The default firmware leaves out the hotspot and web viewer. To upload a build with `EC_OBSERVE_WIFI=1`, run `pio run -e esp32-observe-wifi -t upload`. This target uses the Minimal SPIFFS layout to fit both Wi-Fi and Bluetooth on a 4 MB ESP32. The saved operating mode and hotspot password use the same NVS partition in both layouts.
 
-1. Open the USB serial monitor at 115200 baud and select `observe`. The hotspot starts automatically on every boot into that mode.
+1. Open the USB serial monitor at 115200 baud and select `observe` for passive capture or `tone` for playback diagnostics. The hotspot starts automatically on every boot into either mode.
 2. Join the `EC-Observe-xxxxxx` network using the password printed in the serial monitor. The adapter generates its own password and saves it in flash.
 3. Open the address printed in the serial monitor, usually `http://192.168.4.1/`.
 
@@ -38,7 +39,9 @@ The default firmware leaves out the hotspot and web viewer. To upload a build wi
 
 Use **Message format** in either view to switch between decimal fields, Stuart Schmitt’s compact decimal notation (such as `1-40-63-5`), datagram bytes in hex, least-significant-bit-first wire bits, and decoded meaning for selected messages. Hex zero-pads the last byte when the frame ends partway through it. **Bits** gives the exact datagram length. The wire view reconstructs the start and parity bits from the validated frame. The decoded view includes the raw compact message. The browser renders all of these formats from the same captured data. [E&C frame format](https://stuartschmitt.com/e_and_c_bus/bus_description.html) and [observed message meanings](https://stuartschmitt.com/e_and_c_bus/messages.html)
 
-The web viewer provides read-only access to the logs. The hotspot stays on while the adapter is in `observe` mode, including while the car is parked. Use `emulate` over serial to return to the CD changer and Bluetooth sink.
+In `observe` mode, the web viewer is read-only. In `tone` mode, select the CD changer on the radio or click **Play** in the viewer. The adapter plays a low-level stereo sine wave through the DAC. **Pause** silences the tone and freezes the changer's playback clock. Selecting another radio source, a changer stop command, or an accessory-off report stops playback. The **Direction** column marks received frames as **RX** and replies sent by the adapter as **TX**.
+
+The hotspot stays on in these modes, including while the car is parked. Use `emulate` over serial to return to the CD changer and Bluetooth sink with the hotspot off.
 
 ## Bus timing and parked power
 
@@ -63,6 +66,8 @@ After an A2DP update, check Bluetooth playback, pause and resume, then confirm t
 To check observe-only mode, send a changer status request on the bench. Confirm that it appears in the serial monitor and that GPIO23 stays low throughout. Send `emulate` and repeat the request to verify the changer replies.
 
 With the wireless build in `observe`, compare the same bench frames in the web and serial logs. Disconnect the browser long enough for more than 256 frames to arrive, reconnect, and check the gap in **Browser history**. Reboot into `observe` and check that **ESP32 buffer** switches to the new capture while the open tab keeps the previous boot’s frames. Check the 12 V current with the hotspot idle and while viewing frames.
+
+In `tone`, select the changer on the radio and check for a clean 400 Hz tone while the page shows the selection as **RX** and the changer replies as **TX**. Pause and resume from the viewer, check that the radio's clock freezes and resumes, and confirm that switching sources or turning accessory power off silences the output. Compare the web log with a bus capture while Wi-Fi is active.
 
 ## TODO
 

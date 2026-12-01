@@ -7,16 +7,21 @@ namespace ec {
 
 class Changer {
 public:
+  enum class Playback { Stopped, Starting, Playing, Paused };
+
   explicit Changer(Bus &bus) : bus_(bus) {}
   void runOnce(int64_t deadline = noDeadline);
+  void enableTestPlayback() { testPlayback_ = true; }
+  bool testPlaybackAllowed() const { return !accessoryReported_ || accessoryOn_; }
+  Playback playback() const { return playback_; }
+  void setTestPlayback(bool play, int64_t now);
   bool audioWanted(bool startupGrace) const {
     return accessoryOn_ || playback_ != Playback::Stopped ||
            (!accessoryReported_ && startupGrace);
   }
 
 private:
-  enum class Playback { Stopped, Starting, Playing };
-  enum class ReplyKind { Command, Presence, StartPlayback };
+  enum class ReplyKind { Command, Presence, StartPlayback, StatusQuery, TestPlaybackStatus };
 
   struct Step {
     Step() = default;
@@ -53,6 +58,7 @@ private:
   uint8_t presenceStage_ = 0;
   bool accessoryOn_ = false;
   bool accessoryReported_ = false;
+  bool testPlayback_ = false;
   Playback playback_ = Playback::Stopped;
   uint8_t currentTrack_ = 1;
   uint32_t positionSeconds_ = 0;

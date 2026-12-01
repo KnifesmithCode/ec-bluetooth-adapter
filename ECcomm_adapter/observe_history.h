@@ -14,6 +14,7 @@ public:
   struct Entry {
     int64_t startedAt;
     Packet packet;
+    bool transmitted;
   };
 
   struct Page {
@@ -26,8 +27,8 @@ public:
     Entry entries[batchSize];
   };
 
-  void append(const ReceivedFrame &frame) {
-    entries_[(next_ - 1) % capacity] = {frame.startedAt, frame.packet};
+  void append(const Packet &packet, int64_t startedAt, bool transmitted) {
+    entries_[(next_ - 1) % capacity] = {startedAt, packet, transmitted};
     ++next_;
   }
 

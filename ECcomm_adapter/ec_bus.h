@@ -11,11 +11,13 @@ namespace ec {
 class Bus {
 public:
   enum class SendResult { Deferred, Sent, Failed };
+  using FrameObserver = void (*)(const Packet &packet, int64_t startedAt, bool transmitted);
 
   static constexpr gpio_num_t rxPin = GPIO_NUM_22;
   static constexpr gpio_num_t txPin = GPIO_NUM_23;
 
   esp_err_t begin(bool enableTx);
+  void setFrameObserver(FrameObserver observer) { frameObserver_ = observer; }
   void wake();
   bool waitForEvent(int64_t deadline, ReceivedFrame &frame);
   int64_t transmitAt() const;
@@ -36,6 +38,7 @@ private:
   portMUX_TYPE overflowLock_ = portMUX_INITIALIZER_UNLOCKED;
   bool overflow_ = false;
   bool transmitterEnabled_ = false;
+  FrameObserver frameObserver_ = nullptr;
   int64_t lastTxStartedAt_ = 0;
   int64_t lastTxCompletedAt_ = 0;
 };

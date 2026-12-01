@@ -10,8 +10,12 @@
 namespace ec {
 namespace observe_wifi {
 
-void start();
-void record(const ReceivedFrame &frame);
+enum class PlaybackStatus : uint8_t { Unavailable, AccessoryOff, Stopped, Starting, Playing, Paused };
+using PlaybackRequest = void (*)(bool play);
+
+void start(PlaybackRequest request = nullptr);
+void publishPlayback(PlaybackStatus status);
+void record(const Packet &packet, int64_t startedAt, bool transmitted);
 
 }  // namespace observe_wifi
 }  // namespace ec

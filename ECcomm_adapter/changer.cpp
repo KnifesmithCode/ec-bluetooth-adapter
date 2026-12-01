@@ -133,6 +133,14 @@ void Changer::serviceReplies(int64_t now) {
         case 73: packet = Packet::make(2, 26, 73, encodeBcd(positionSeconds_ % 60)); break;
       }
     }
+    if (testPlayback_ && due->kind == ReplyKind::StatusQuery && due->next == 1) {
+      // A page command can change playback between the steps of this reply.
+      if (playback_ == Playback::Playing) {
+        packet = Packet::make(1, 26, 129, 1);
+      } else if (playback_ == Playback::Paused) {
+        packet = Packet::make(1, 26, 129, 4);
+      }
+    }
     const Bus::SendResult result = bus_.send(packet);
     if (result == Bus::SendResult::Deferred) {
       return;
@@ -177,15 +185,33 @@ void Changer::stopPlayback(int64_t now) {
   playback_ = Playback::Stopped;
   receivedSeekParts_ = 0;
   for (Reply &reply : replies_) {
-    if (reply.kind == ReplyKind::StartPlayback) {
+    if (reply.kind == ReplyKind::StartPlayback || reply.kind == ReplyKind::TestPlaybackStatus) {
       reply.count = 0;
     }
   }
 }
 
+void Changer::setTestPlayback(bool play, int64_t now) {
+  if (!testPlayback_ || (play && (!testPlaybackAllowed() || playback_ == Playback::Playing)) ||
+      (!play && playback_ != Playback::Playing && playback_ != Playback::Starting)) {
+    return;
+  }
+  stopPlayback(now);
+  if (play) {
+    playback_ = Playback::Playing;
+    displayedMinute_ = positionSeconds_ / 60;
+    positionAt_ = now;
+    nextHeartbeat_ = now + secondUs;
+    schedule(ReplyKind::TestPlaybackStatus, now, {{0, 1, 129, 1}});
+  } else {
+    playback_ = Playback::Paused;
+    schedule(ReplyKind::TestPlaybackStatus, now, {{0, 1, 129, 4}});
+  }
+}
+
 uint32_t Changer::playbackSeconds(int64_t now) const {
   return positionSeconds_ +
-         (playback_ == Playback::Playing ? (now - positionAt_) / secondUs : 0);
+         (playback_ == Playback::Playing && now > positionAt_ ? (now - positionAt_) / secondUs : 0);
 }
 
 void Changer::seek(bool minutes, uint8_t bcd, int64_t now) {
@@ -234,7 +260,8 @@ void Changer::handle(const Packet &packet, int64_t now) {
   if (packet.address() == 44) {
     if (first == 3) {  // No auxiliary audio selected.
       stopPlayback(now);
-    } else if (first == 99 && playback_ == Playback::Stopped) {
+    } else if (first == 99 && playback_ == Playback::Stopped &&
+               (!testPlayback_ || testPlaybackAllowed())) {
       // Two done-seeking replies, then playing, track 1, and 00:00.
       if (schedule(ReplyKind::StartPlayback, now,
                    {{10, 1, 129, 4}, {80, 1, 129, 4}, {1500, 1, 129, 1},
@@ -304,7 +331,7 @@ void Changer::handle(const Packet &packet, int64_t now) {
       break;
     case 9: {  // Request status, track, and minute.
       const Packet track = trackFrame(currentTrack_);
-      schedule(ReplyKind::Command, now,
+      schedule(ReplyKind::StatusQuery, now,
                {{0, 1, 137, 192, 1}, {15, 1, 1, 64},
                 {15, 2, track.payload(0), track.payload(1)},
                 {15, 2, 65, encodeBcd(playbackSeconds(now) / 60)}});

@@ -114,8 +114,14 @@ bool Bus::waitForEvent(int64_t deadline, ReceivedFrame &frame) {
                                      : decoder_.finishIfIdle(now, frame);
   // RX stays armed during TX. Ignore frames that began during our own
   // waveform, including its echo through the single-wire transceiver.
-  return complete && (lastTxStartedAt_ == 0 || frame.startedAt < lastTxStartedAt_ ||
-                      frame.startedAt >= lastTxCompletedAt_);
+  if (!complete || (lastTxStartedAt_ != 0 && frame.startedAt >= lastTxStartedAt_ &&
+                    frame.startedAt < lastTxCompletedAt_)) {
+    return false;
+  }
+  if (frameObserver_) {
+    frameObserver_(frame.packet, frame.startedAt, false);
+  }
+  return true;
 }
 
 int64_t Bus::transmitAt() const {
@@ -160,6 +166,9 @@ Bus::SendResult Bus::send(const Packet &packet) {
     return SendResult::Failed;
   }
   lastTxCompletedAt_ = esp_timer_get_time();
+  if (frameObserver_) {
+    frameObserver_(packet, lastTxStartedAt_, true);
+  }
   return SendResult::Sent;
 }
 
