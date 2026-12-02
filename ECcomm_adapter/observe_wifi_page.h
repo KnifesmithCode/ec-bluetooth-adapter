@@ -54,7 +54,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     .format-picker { display: flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .82rem; }
     .format-picker select { padding: .3rem .45rem; }
     .pager { display: flex; gap: .35rem; }
-    .pager button { padding: .36rem .62rem; font-size: .82rem; }
+    .pager button, #export-csv { padding: .36rem .62rem; font-size: .82rem; }
     .log { max-height: 64vh; overflow: auto; border: 1px solid var(--line); border-radius: .55rem; background: var(--surface); }
     table { border-collapse: separate; border-spacing: 0; width: 100%; white-space: nowrap; }
     th, td { padding: .48rem .65rem; text-align: right; }
@@ -108,6 +108,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
             <option value="decoded">Decoded meaning</option>
           </select>
         </label>
+        <button id="export-csv" type="button" title="Export all loaded frames in this view" disabled>Export to CSV</button>
         <div class="pager" aria-label="Frame pages">
           <button id="older" type="button" disabled>Older</button>
           <button id="newer" type="button" disabled>Newer</button>
@@ -142,6 +143,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
     const messageFormat = element('message-format');
     const statusLine = element('status');
     const gapSummary = element('gap-summary');
+    const exportButton = element('export-csv');
     const historyFrames = [];
     const anchors = { device: null, browser: null };
     let view = 'device';
@@ -284,6 +286,16 @@ constexpr char observePage[] = R"HTML(<!doctype html>
       return historyFrames.slice(begin);
     }
 
+    function onDeviceBuffer(frame) {
+      return frame.session === session && frame.sequence >= oldest && frame.sequence <= latest;
+    }
+
+    function frameLocation(frame) {
+      if (!onDeviceBuffer(frame)) return 'Browser only';
+      if (!online) return 'Last seen on ESP32';
+      return view === 'device' ? 'ESP32 buffer' : 'ESP32 + browser';
+    }
+
     function render() {
       renderPlayback();
       const onDevice = deviceFrames();
@@ -310,6 +322,7 @@ constexpr char observePage[] = R"HTML(<!doctype html>
       element('older').disabled = begin === 0;
       element('newer').disabled = end === records.length;
       element('latest').disabled = anchor === null;
+      exportButton.disabled = records.length === 0;
       const details = view === 'device' ? (online ? 'Current ESP32 snapshot' : 'Last received ESP32 snapshot')
         + ' · ' + number.format(onDevice.length) + ' of ' + number.format(retained) + ' loaded'
         : 'Frames received by this tab, across ESP32 boots';
@@ -330,11 +343,9 @@ constexpr char observePage[] = R"HTML(<!doctype html>
         }
         addMessageCells(row, frame.fields);
         if (view === 'browser') {
-          const onBuffer = frame.session === session && frame.sequence >= oldest && frame.sequence <= latest;
           const location = row.insertCell();
-          location.className = onBuffer && online ? 'location retained' : 'location';
-          location.textContent = !onBuffer ? 'Browser only'
-            : online ? 'ESP32 + browser' : 'Last seen on ESP32';
+          location.className = online && onDeviceBuffer(frame) ? 'location retained' : 'location';
+          location.textContent = frameLocation(frame);
         }
         rows.appendChild(row);
         if (view === 'browser' && frame.gap) {
@@ -370,8 +381,30 @@ constexpr char observePage[] = R"HTML(<!doctype html>
       render();
     }
 
+    function exportCsv() {
+      const rows = ['boot_id,frame,time_us,direction,priority,address,byte_1,byte_2,byte_3,bits,held_in,missing_from,missing_to'];
+      for (const frame of visible.records) {
+        const gap = view === 'browser' && frame.gap;
+        // These fields contain only numbers, hex boot IDs, and fixed labels.
+        rows.push(['0x' + frame.session, frame.sequence, frame.time, frame.transmitted ? 'TX' : 'RX',
+                   ...frame.fields, frameLocation(frame), ...(gap || ['', ''])].join(','));
+      }
+      const file = new Blob([rows.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      const source = view === 'device' ? 'esp32-buffer' : 'browser-history';
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      link.href = url;
+      link.download = 'ec-' + source + '-' + timestamp + '.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     element('device').onclick = () => show('device');
     element('browser').onclick = () => show('browser');
+    exportButton.onclick = exportCsv;
     messageFormat.onchange = () => {
       const mode = messageFormat.value;
       log.dataset.format = mode;
